@@ -162,6 +162,10 @@ def _call_view_sync(
     return body
 
 
+def _skip_throttles(request: Any) -> None:
+    """Stand-in for APIView.check_throttles() in permission-only checks."""
+
+
 def _user_has_access_sync(view_cls: type[APIView], method: str) -> bool:
     try:
         user = get_current_user()
@@ -202,6 +206,8 @@ def _user_has_access_sync(view_cls: type[APIView], method: str) -> bool:
     drf_request = view.initialize_request(request)
     view.request = drf_request
 
+    view.check_throttles = _skip_throttles
+
     try:
         # initial() (not a hand-picked subset of it) deliberately: some
         # InvenTree permission classes' has_permission() end up calling
@@ -210,9 +216,8 @@ def _user_has_access_sync(view_cls: type[APIView], method: str) -> bool:
         # format_kwarg/content-negotiation state that only initial() sets up
         # - skipping straight to check_permissions() raised a bare
         # AttributeError ('BomList' object has no attribute 'format_kwarg')
-        # instead of a clean permission result. check_throttles() runs too,
-        # which is correct, not just harmless: a real GET call would be
-        # subject to the same throttling.
+        # instead of a clean permission result. check_throttles() is the one
+        # step of initial() switched off above.
         view.initial(drf_request)
     except exceptions.APIException:
         return False
