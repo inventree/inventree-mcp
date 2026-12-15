@@ -261,6 +261,10 @@ class MCPView(APIView):
             reset_current_user(token)
 
 
+_mcp_view = csrf_exempt(auth_exempt(MCPView.as_view()))
+
 urlpatterns = [
-    path("mcp/", csrf_exempt(auth_exempt(MCPView.as_view())), name="mcp-endpoint")
+    path("mcp/", _mcp_view, name="mcp-endpoint"),
+    # Some clients (e.g. the claude.ai custom connector) drop the trailing slash
+    path("mcp", _mcp_view),
 ]
