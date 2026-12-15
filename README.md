@@ -15,17 +15,61 @@ Every tool is a thin wrapper around InvenTree's own REST API view classes (see
 requests go through exactly the same permission checks, filtering, and serialization as the regular
 REST API. Tool code never queries the Django ORM directly.
 
-Currently read-only, covering parts, stock items/locations, part categories, purchase/sales/return/
-build orders (with line items and allocations), companies, contacts, addresses, manufacturer/
-supplier parts, BOM items, attachments, parameters, stock tracking history, test results, and
-project codes. Once write tools land, the `MCP_READ_ONLY` setting (see Configuration) will block
-them by default regardless of the calling user's permissions.
+Currently read-only - see [Available tools](#available-tools). Once write tools land, the
+`MCP_READ_ONLY` setting (see Configuration) will block them by default regardless of the calling
+user's permissions.
 
 Each tool's `outputSchema` and filter/ordering options are derived live from InvenTree's own
 serializers and views (not hand-maintained), so they can't drift as InvenTree evolves. Call
 `describe_filters(resource)` to see what's available for a given resource. The set of tools an MCP
 client sees is also filtered to what the calling user can actually use - though every call is still
 permission-checked in full regardless of what was advertised.
+
+## Available tools
+
+Each supported model has a `list_*` tool (search, filter, sort, paginate) and a `get_*` tool (one
+record by ID). Pass the resource name to `describe_filters` to see that model's search fields,
+filters, ordering fields, and optional fields.
+
+| Model | Tools | `describe_filters` resource | Notes |
+| --- | --- | --- | --- |
+| Part | `list_parts`, `get_part` | `part` | |
+| Part category | `list_categories`, `get_category` | `category` | |
+| BOM item | `list_bom_items`, `get_bom_item` | `bom_item` | |
+| BOM substitute | `list_bom_substitutes`, `get_bom_substitute` | `bom_substitute` | |
+| Stock item | `list_stock_items`, `get_stock_item` | `stock` | |
+| Stock location | `list_locations`, `get_location` | `location` | |
+| Stock tracking entry | `list_stock_tracking`, `get_stock_tracking` | `stock_tracking` | Unavailable from InvenTree API v566, which removed stock tracking in favour of the audit log |
+| Stock test result | `list_stock_test_results`, `get_stock_test_result` | `stock_test_result` | |
+| Company | `list_companies`, `get_company` | `company` | |
+| Contact | `list_contacts`, `get_contact` | `contact` | |
+| Address | `list_addresses`, `get_address` | `address` | |
+| Manufacturer part | `list_manufacturer_parts`, `get_manufacturer_part` | `manufacturer_part` | |
+| Supplier part | `list_supplier_parts`, `get_supplier_part` | `supplier_part` | |
+| Purchase order | `list_purchase_orders`, `get_purchase_order` | `purchase_order` | |
+| Purchase order line | `list_purchase_order_lines`, `get_purchase_order_line` | `purchase_order_line` | |
+| Sales order | `list_sales_orders`, `get_sales_order` | `sales_order` | |
+| Sales order line | `list_sales_order_lines`, `get_sales_order_line` | `sales_order_line` | |
+| Sales order allocation | `list_sales_order_allocations`, `get_sales_order_allocation` | `sales_order_allocation` | |
+| Return order | `list_return_orders`, `get_return_order` | `return_order` | |
+| Return order line | `list_return_order_lines`, `get_return_order_line` | `return_order_line` | |
+| Build order | `list_build_orders`, `get_build_order` | `build_order` | |
+| Build line | `list_build_lines`, `get_build_line` | `build_line` | |
+| Build item (allocation) | `list_build_items`, `get_build_item` | `build_item` | |
+| Attachment | `list_attachments`, `get_attachment` | `attachment` | Any model's attachments |
+| Parameter | `list_parameters`, `get_parameter` | `parameter` | Any model's parameters |
+| Parameter template | `list_parameter_templates`, `get_parameter_template` | `parameter_template` | |
+| Project code | `list_project_codes`, `get_project_code` | `project_code` | |
+| Report template | `list_report_templates`, `get_report_template` | `report_template` | Listing and reading only - not printing |
+| Label template | `list_label_templates`, `get_label_template` | `label_template` | Listing and reading only - not printing |
+| Audit log entry | `list_audit_log`, `get_audit_log_entry` | `audit_log` | Staff users only; requires InvenTree 1.7.0 or later |
+
+Two utility tools don't read records:
+
+| Tool | Purpose |
+| --- | --- |
+| `describe_filters(resource)` | Describe a resource's search fields, filters, ordering fields, and optional fields |
+| `make_web_link(model_type, model_id)` | Build a link to a record's page in the InvenTree web UI - for parts, categories, stock items, locations, companies, manufacturer and supplier parts, and purchase, sales, return and build orders |
 
 ## Setup
 
