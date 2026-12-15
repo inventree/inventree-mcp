@@ -2274,6 +2274,76 @@ class MCPTransportTest(InvenTreeTestCase):
         self.assertNotIn("list_parts", names)
         self.assertNotIn("list_purchase_orders", names)
 
+    def _assert_method_not_allowed(self, response: Any) -> None:
+        self.assertEqual(response.status_code, 405)
+        self.assertEqual(response["Allow"], "POST")
+        self.assertEqual(response["Content-Type"], "application/json")
+        self.assertIn("error", json.loads(response.content))
+
+    def test_get_sse_stream_returns_405(self):
+        """Regression test for inventree-mcp#63.
+
+        The transport is stateless, so there is no server-to-client GET
+        stream. Before the fix a GET with Accept: text/event-stream got an
+        empty "200 text/event-stream" that closed at once, and the
+        TypeScript SDK reconnected every second. Per the spec a server
+        without a GET stream must answer 405 - which is also what makes
+        that SDK stop asking.
+
+        Goes through the real SDK session manager (no patching), so without
+        the fix this reproduces the reported empty 200 SSE response.
+        """
+        response = Client(enforce_csrf_checks=True).get(
+            self.URL,
+            HTTP_ACCEPT="text/event-stream",
+            HTTP_AUTHORIZATION=f"Token {self.api_token}",
+        )
+
+        self._assert_method_not_allowed(response)
+
+    def test_get_returns_405_before_authentication(self):
+        """The 405 must not depend on credentials: reconnecting clients
+        shouldn't cost an authentication each time, and an unauthenticated
+        GET must not be turned into a 401 that some clients treat as a cue
+        to start an OAuth flow.
+        """
+        # Patched on DRF's APIView (MCPView inherits it unchanged) rather than
+        # on MCPView itself: registry.reload_plugins(full_reload=True) can
+        # re-import this plugin's modules, leaving a module-level MCPView
+        # import pointing at a stale class the URLconf no longer serves.
+        with patch.object(APIView, "perform_authentication") as mock_auth:
+            response = Client(enforce_csrf_checks=True).get(
+                self.URL, HTTP_ACCEPT="text/event-stream"
+            )
+
+        self._assert_method_not_allowed(response)
+        mock_auth.assert_not_called()
+
+    def test_delete_returns_405_with_post_only_allow_header(self):
+        """No sessions in stateless mode, so DELETE is 405 too - and the
+        Allow header must say POST only, not the SDK's "GET, POST, DELETE".
+        """
+        response = Client(enforce_csrf_checks=True).delete(
+            self.URL, HTTP_AUTHORIZATION=f"Token {self.api_token}"
+        )
+
+        self._assert_method_not_allowed(response)
+
+    def test_other_methods_return_405(self):
+        client = Client(enforce_csrf_checks=True)
+
+        for method in ("put", "patch"):
+            with self.subTest(method=method):
+                response = getattr(client, method)(
+                    self.URL,
+                    data=self._initialize_body(),
+                    content_type="application/json",
+                    HTTP_ACCEPT="application/json, text/event-stream",
+                    HTTP_AUTHORIZATION=f"Token {self.api_token}",
+                )
+
+                self._assert_method_not_allowed(response)
+
 
 @override_settings(PLUGIN_TESTING_SETUP=True)
 class ToolLoggingTest(InvenTreeTestCase):
