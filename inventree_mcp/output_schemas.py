@@ -63,6 +63,7 @@ from part.serializers import (
     PartSerializer,
 )
 from pydantic import RootModel
+from report.serializers import LabelTemplateSerializer, ReportTemplateSerializer
 from stock.serializers import (
     LocationSerializer,
     StockItemSerializer,
@@ -161,6 +162,10 @@ _OUTPUT_SCHEMAS = {
     "get_stock_test_result": serializer_schema(StockItemTestResultSerializer),
     "list_project_codes": paginated_schema(ProjectCodeSerializer),
     "get_project_code": serializer_schema(ProjectCodeSerializer),
+    "list_report_templates": paginated_schema(ReportTemplateSerializer),
+    "get_report_template": serializer_schema(ReportTemplateSerializer),
+    "list_label_templates": paginated_schema(LabelTemplateSerializer),
+    "get_label_template": serializer_schema(LabelTemplateSerializer),
     **_optional_schemas(
         "audit.serializers",
         "AuditLogEntrySerializer",

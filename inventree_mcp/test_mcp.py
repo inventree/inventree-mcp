@@ -27,6 +27,7 @@ from company.models import Address, Company, Contact, ManufacturerPart, Supplier
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
+from django.core.files.base import ContentFile
 from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -50,6 +51,7 @@ from part.api import PartList
 from part.models import BomItem, BomItemSubstitute, Part, PartCategory, PartTestTemplate
 from part.serializers import PartBriefSerializer, PartSerializer
 from plugin import registry
+from report.models import LabelTemplate, ReportTemplate
 from stock.models import (
     StockItem,
     StockItemTestResult,
@@ -144,6 +146,12 @@ from .tools.supplier_parts import (
     get_supplier_part,
     list_manufacturer_parts,
     list_supplier_parts,
+)
+from .tools.templates import (
+    get_label_template,
+    get_report_template,
+    list_label_templates,
+    list_report_templates,
 )
 
 # API version to gate parameter permission checks
@@ -1259,6 +1267,10 @@ class ToolVisibilityTest(InvenTreeTestCase):
                 "get_parameter_template",
                 "list_project_codes",
                 "get_project_code",
+                "list_report_templates",
+                "get_report_template",
+                "list_label_templates",
+                "get_label_template",
             },
         )
 
@@ -1373,6 +1385,226 @@ class ToolVisibilityTest(InvenTreeTestCase):
         )
 
         self.assertEqual(unmapped, set())
+
+
+class TemplateToolTest(InvenTreeTestCase):
+    """Report/label template tools (tools/templates.py).
+
+    Template reads need no role - core's IsStaffOrReadOnlyScope lets any
+    authenticated user read them - so cls.user deliberately holds none. For
+    OAuth2, reads need the general 'g:read' scope ('a:staff' is only for
+    writes).
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+
+        part = Part.objects.create(name="Template Test Part", description="x")
+        cls.location = StockLocation.objects.create(name="Template Test Location")
+        cls.item_in_location = StockItem.objects.create(
+            part=part, quantity=1, location=cls.location
+        )
+        cls.item_elsewhere = StockItem.objects.create(part=part, quantity=1)
+
+        # Only applies to stock items in cls.location (see the template's
+        # own `filters` field) - what the `items` argument checks against.
+        cls.located_label = LabelTemplate.objects.create(
+            name="MCP located stock label",
+            description="Only for stock in the test location",
+            model_type="stockitem",
+            filters=f"location={cls.location.pk}",
+            template=ContentFile("<p>{{ item.pk }}</p>", name="mcp_located.html"),
+            width=50,
+            height=20,
+        )
+        cls.any_stock_label = LabelTemplate.objects.create(
+            name="MCP any stock label",
+            description="For any stock item",
+            model_type="stockitem",
+            template=ContentFile("<p>{{ item.pk }}</p>", name="mcp_any.html"),
+        )
+        cls.location_label = LabelTemplate.objects.create(
+            name="MCP location label",
+            description="For locations",
+            model_type="stocklocation",
+            template=ContentFile("<p>{{ location.pk }}</p>", name="mcp_loc.html"),
+        )
+        cls.report = ReportTemplate.objects.create(
+            name="MCP stock report",
+            description="A report for MCP tests",
+            model_type="stockitem",
+            landscape=True,
+            template=ContentFile("<p>{{ item.pk }}</p>", name="mcp_report.html"),
+        )
+
+        app, _ = Application.objects.get_or_create(
+            name="mcp-template-test-app",
+            defaults={
+                "client_type": "confidential",
+                "authorization_grant_type": "client-credentials",
+                "user": cls.user,
+            },
+        )
+        expires = timezone.now() + datetime.timedelta(hours=1)
+        cls.oauth2_token_general_read = AccessToken.objects.create(
+            user=cls.user,
+            application=app,
+            token="mcp-template-test-g-read",
+            expires=expires,
+            scope="g:read",
+        )
+        # Narrowly scoped to parts only - no general read scope.
+        cls.oauth2_token_part_only = AccessToken.objects.create(
+            user=cls.user,
+            application=app,
+            token="mcp-template-test-part-only",
+            expires=expires,
+            scope="r:view:part r:view:build",
+        )
+
+    def setUp(self):
+        super().setUp()
+        self._as(self.user)
+
+    def _as(self, user, oauth2_token=None):
+        context.set_current_user(user, oauth2_token=oauth2_token)
+        self.addCleanup(context.set_current_user, None)
+
+    @staticmethod
+    def _names(result: dict) -> set[str]:
+        return {row["name"] for row in result["results"]}
+
+    async def test_list_report_templates(self):
+        result = await list_report_templates(search="MCP stock report")
+
+        self.assertEqual(result["count"], 1)
+        [row] = result["results"]
+        self.assertEqual(row["pk"], self.report.pk)
+        self.assertEqual(row["model_type"], "stockitem")
+        self.assertTrue(row["landscape"])
+
+    async def test_get_report_template(self):
+        result = await get_report_template(self.report.pk)
+
+        self.assertEqual(result["name"], "MCP stock report")
+        # The template's source file is referenced, not inlined.
+        self.assertIn("mcp_report", result["template"])
+
+    async def test_get_missing_report_template_raises(self):
+        with self.assertRaises(ToolError):
+            await get_report_template(999999)
+
+    async def test_list_label_templates_by_model_type(self):
+        result = await list_label_templates(model_type="stocklocation")
+
+        self.assertIn("MCP location label", self._names(result))
+        self.assertNotIn("MCP any stock label", self._names(result))
+
+    async def test_get_label_template(self):
+        result = await get_label_template(self.located_label.pk)
+
+        self.assertEqual(result["name"], "MCP located stock label")
+        self.assertEqual(result["width"], 50)
+        self.assertEqual(result["height"], 20)
+        self.assertEqual(result["filters"], f"location={self.location.pk}")
+
+    async def test_items_returns_only_templates_matching_those_records(self):
+        """`items` + `model_type` is how a client answers "which labels can I
+        print for this stock item?" - a template's own `filters` must be
+        applied to the given records, not just its model type.
+        """
+        matching = self._names(
+            await list_label_templates(
+                model_type="stockitem", items=[self.item_in_location.pk]
+            )
+        )
+        self.assertIn("MCP located stock label", matching)
+        self.assertIn("MCP any stock label", matching)
+
+        not_matching = self._names(
+            await list_label_templates(
+                model_type="stockitem", items=[self.item_elsewhere.pk]
+            )
+        )
+        self.assertNotIn("MCP located stock label", not_matching)
+        self.assertIn("MCP any stock label", not_matching)
+
+    async def test_items_without_model_type_is_rejected(self):
+        """Core silently ignores `items` without `model_type` and returns
+        every template - which would look like "all of these apply".
+        """
+        for tool in (list_label_templates, list_report_templates):
+            with self.subTest(tool=tool.__name__), self.assertRaises(ToolError):
+                await tool(items=[self.item_in_location.pk])
+
+    def test_describe_filters_covers_template_resources(self):
+        # Sync on purpose: the model_type filter's choices are computed with
+        # a DB query, and the MCP SDK runs sync tools like describe_filters
+        # in a worker thread - calling it from an async test's event loop
+        # would trip Django's SynchronousOnlyOperation, which production
+        # never does.
+        for resource, extra_filter in (
+            ("report_template", "landscape"),
+            ("label_template", "enabled"),
+        ):
+            with self.subTest(resource=resource):
+                result = describe_filters(resource)
+
+                self.assertIn("model_type", result["filters"])
+                self.assertIn(extra_filter, result["filters"])
+                self.assertIn("name", result["search_fields"])
+
+    async def test_describe_filters_via_mcp_runs_off_the_event_loop(self):
+        """The same call as above, through the path a real tools/call takes.
+        The SDK must run sync tools in a worker thread; if it ever ran them
+        on the event loop, the DB-backed model_type choices would raise
+        SynchronousOnlyOperation and describe_filters would fail here.
+        """
+        result = await mcp.call_tool("describe_filters", {"resource": "label_template"})
+
+        self.assertIsInstance(result, CallToolResult)
+        self.assertFalse(result.is_error, result.content)
+        # describe_filters has no output schema, so its dict comes back as
+        # JSON text content rather than structured_content.
+        body = json.loads(result.content[0].text)
+        choices = body["filters"]["model_type"]["choices"]
+        self.assertIn("stockitem", choices)
+
+    async def test_oauth2_token_without_read_scope_cannot_read_templates(self):
+        """Core maps template reads to the general 'g:read' scope - a token
+        scoped only to parts must not see or call the template tools.
+        """
+        self._as(self.user, oauth2_token=self.oauth2_token_part_only)
+
+        names = await tool_visibility.visible_tool_names(
+            tool.name for tool in await mcp.list_tools()
+        )
+        for name in (
+            "list_report_templates",
+            "get_report_template",
+            "list_label_templates",
+            "get_label_template",
+        ):
+            self.assertNotIn(name, names)
+
+        with self.assertRaises(ToolError):
+            await list_report_templates()
+
+    async def test_oauth2_token_with_read_scope_can_read_templates(self):
+        """Positive counterpart - 'g:read' is enough; neither staff status
+        (cls.user isn't staff) nor the 'a:staff' scope is needed to read.
+        """
+        self._as(self.user, oauth2_token=self.oauth2_token_general_read)
+
+        names = await tool_visibility.visible_tool_names(
+            tool.name for tool in await mcp.list_tools()
+        )
+        self.assertIn("list_label_templates", names)
+        self.assertIn("get_report_template", names)
+
+        result = await list_label_templates(model_type="stocklocation")
+        self.assertIn("MCP location label", self._names(result))
 
 
 class ViewResolutionTest(unittest.TestCase):

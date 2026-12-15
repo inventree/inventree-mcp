@@ -67,6 +67,7 @@ from .tools import (  # noqa: F401
     stock,
     stock_history,
     supplier_parts,
+    templates,
 )
 
 output_schemas.apply()
