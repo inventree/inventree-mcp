@@ -27,6 +27,7 @@ from company.models import Address, Company, Contact, ManufacturerPart, Supplier
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
+from django.core.cache import cache
 from django.core.files.base import ContentFile
 from django.test import Client, override_settings
 from django.urls import reverse
@@ -52,6 +53,7 @@ from part.models import BomItem, BomItemSubstitute, Part, PartCategory, PartTest
 from part.serializers import PartBriefSerializer, PartSerializer
 from plugin import registry
 from report.models import LabelTemplate, ReportTemplate
+from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 from stock.models import (
     StockItem,
@@ -1287,6 +1289,74 @@ class ToolVisibilityTest(InvenTreeTestCase):
         # A role this user does NOT hold must stay hidden.
         self.assertNotIn("list_purchase_orders", names)
         self.assertNotIn("list_stock_items", names)
+
+    def _enable_user_throttle(self, rate: str) -> None:
+        """Turn on a per-user rate throttle for every DRF view, as a production
+        (DEBUG off) InvenTree does with UserRateThrottle - tests run with
+        DEBUG on, which installs no throttle classes at all.
+
+        Patched on APIView.throttle_classes because DRF copies
+        DEFAULT_THROTTLE_CLASSES onto that class attribute at import time,
+        so override_settings(REST_FRAMEWORK=...) alone wouldn't reach it.
+        """
+
+        class _TestUserRateThrottle(UserRateThrottle):
+            THROTTLE_RATES: ClassVar[dict[str, str]] = {"user": rate}
+
+        patcher = patch.object(APIView, "throttle_classes", [_TestUserRateThrottle])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        # Throttle history lives in the cache, keyed by user pk.
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+    async def _visible_names(self) -> set[str]:
+        return await tool_visibility.visible_tool_names(
+            tool.name for tool in await mcp.list_tools()
+        )
+
+    async def test_throttling_does_not_hide_tools(self):
+        """Regression test for inventree-mcp#61.
+
+        Each visibility check ran DRF's check_throttles(), and Throttled was
+        caught as "no access" - so once a user's rate budget ran out
+        (InvenTree's default is 60/second, ~26 checks per tools/list),
+        tools/list silently dropped get/list tool pairs. The same user must
+        get the same tools every time, however fast they list.
+        """
+        self._as(self.user)
+        expected = await self._visible_names()
+        self.assertIn("list_parts", expected)
+
+        # Far below the number of checks one tools/list makes.
+        self._enable_user_throttle("3/minute")
+
+        for attempt in range(3):
+            with self.subTest(attempt=attempt):
+                self.assertEqual(await self._visible_names(), expected)
+
+    async def test_visibility_checks_do_not_use_throttle_budget(self):
+        """Listing tools must not eat into the user's real API rate budget -
+        otherwise a few tools/list calls could get the same user's actual
+        tool calls (or UI/API requests) throttled.
+
+        Also proves the throttle is genuinely active here: real calls through
+        call_view() are still throttled once their own budget is used up.
+        """
+        self._as(self.user)
+        self._enable_user_throttle("2/minute")
+
+        for _ in range(3):
+            await self._visible_names()
+
+        # Both of the budget's two requests are still available...
+        await list_parts()
+        await list_parts()
+
+        # ...and the third real call is throttled as normal.
+        with self.assertRaises(ToolError):
+            await list_parts()
 
     async def test_purchase_order_role_holder_sees_purchase_order_tools(self):
         """Spot-check a different role than the class-level part.view - filtering
