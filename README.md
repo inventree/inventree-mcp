@@ -40,6 +40,7 @@ filters, ordering fields, and optional fields.
 | Stock item | `list_stock_items`, `get_stock_item` | `stock` | |
 | Stock location | `list_locations`, `get_location` | `location` | |
 | Stock tracking entry | `list_stock_tracking`, `get_stock_tracking` | `stock_tracking` | Unavailable from InvenTree API v566, which removed stock tracking in favour of the audit log |
+| Part test template | `list_part_test_templates`, `get_part_test_template` | `part_test_template` | Includes tests inherited from template parts |
 | Stock test result | `list_stock_test_results`, `get_stock_test_result` | `stock_test_result` | |
 | Company | `list_companies`, `get_company` | `company` | |
 | Contact | `list_contacts`, `get_contact` | `contact` | |

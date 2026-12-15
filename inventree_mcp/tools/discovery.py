@@ -119,6 +119,10 @@ def _stock_tracking_list() -> type | None:
     return resolve_view("stock.api", "StockTrackingList")
 
 
+def _part_test_template_list() -> type | None:
+    return resolve_view("part.api", "PartTestTemplateList")
+
+
 def _stock_test_result_list() -> type | None:
     return resolve_view("stock.api", "StockItemTestResultList")
 
@@ -206,6 +210,7 @@ RESOURCE_LOADERS = {
     "return_order": _return_order_list,
     "return_order_line": _return_order_line_list,
     "stock_tracking": _stock_tracking_list,
+    "part_test_template": _part_test_template_list,
     "stock_test_result": _stock_test_result_list,
     "part_pricing": _part_pricing_detail,
     "sale_price_break": _sale_price_break_list,
@@ -243,9 +248,10 @@ def describe_filters(resource: str) -> dict:
             "manufacturer_part", "supplier_part", "bom_item",
             "bom_substitute", "attachment", "parameter",
             "parameter_template", "return_order", "return_order_line",
-            "stock_tracking", "stock_test_result", "project_code",
-            "part_pricing", "sale_price_break", "internal_price_break",
-            "supplier_price_break", "report_template", "label_template",
+            "stock_tracking", "part_test_template", "stock_test_result",
+            "project_code", "part_pricing", "sale_price_break",
+            "internal_price_break", "supplier_price_break",
+            "report_template", "label_template",
             "audit_log" -
             matches list_parts / list_stock_items / list_locations /
             list_categories / list_purchase_orders /
@@ -257,9 +263,10 @@ def describe_filters(resource: str) -> dict:
             list_bom_items / list_bom_substitutes / list_attachments /
             list_parameters / list_parameter_templates /
             list_return_orders / list_return_order_lines /
-            list_stock_tracking / list_stock_test_results /
-            list_project_codes / get_part_pricing (no list tool - so only
-            optional_fields applies) / list_part_sale_price_breaks /
+            list_stock_tracking / list_part_test_templates /
+            list_stock_test_results / list_project_codes /
+            get_part_pricing (no list tool - so only optional_fields
+            applies) / list_part_sale_price_breaks /
             list_part_internal_price_breaks / list_supplier_price_breaks /
             list_report_templates / list_label_templates / list_audit_log
             (and each list_* tool's get_* counterpart - optional_fields

@@ -133,6 +133,7 @@ from .tools.parameters import (
     list_parameter_templates,
     list_parameters,
 )
+from .tools.part_tests import get_part_test_template, list_part_test_templates
 from .tools.parts import get_part, list_parts
 from .tools.pricing import (
     PRICING_VIEW_MODULES,
@@ -1149,6 +1150,91 @@ class MCPToolPermissionTest(InvenTreeTestCase):
 
         detail = await get_stock_test_result(self.stock_test_result.pk)
         self.assertEqual(detail["template"], self.test_template.pk)
+
+    async def test_authorized_user_can_list_and_get_part_test_templates(self):
+        self._as(self.user)
+
+        listed = await list_part_test_templates(part=self.part.pk)
+        ids = [t["pk"] for t in listed["results"]]
+        self.assertIn(self.test_template.pk, ids)
+
+        detail = await get_part_test_template(self.test_template.pk)
+        self.assertEqual(detail["test_name"], "Continuity Test")
+        self.assertEqual(detail["part"], self.part.pk)
+        # Annotated by the view - one result is recorded in setUpTestData.
+        self.assertEqual(detail["results"], 1)
+
+    async def test_stock_test_result_template_resolves_via_get_part_test_template(
+        self,
+    ):
+        """The `template` on a stock test result is exactly the ID
+        get_part_test_template takes - the lookup list_stock_test_results'
+        docstring tells clients to make.
+        """
+        self._as(self.user)
+
+        result = await get_stock_test_result(self.stock_test_result.pk)
+        template = await get_part_test_template(result["template"])
+
+        self.assertEqual(template["test_name"], "Continuity Test")
+
+    async def test_part_test_templates_include_inherited_by_default(self):
+        """A test defined on a template part applies to its variants too.
+        Filtering by the variant includes it unless include_inherited=False
+        - a plain query parameter the view reads, not a filterset field, so
+        the tool has to pass it through itself.
+        """
+
+        def make_variant_with_inherited_test():
+            parent = Part.objects.create(
+                name="Testable Template", is_template=True, testable=True
+            )
+            variant = Part.objects.create(
+                name="Testable Variant", variant_of=parent, testable=True
+            )
+            # Same MPTT tree_id collision guard as setUpTestData above -
+            # inheritance is resolved via get_ancestors().
+            Part.objects.rebuild()
+            inherited = PartTestTemplate.objects.create(
+                part=parent, test_name="Inherited Test"
+            )
+            own = PartTestTemplate.objects.create(part=variant, test_name="Own Test")
+            return variant.pk, inherited.pk, own.pk
+
+        variant_pk, inherited_pk, own_pk = await sync_to_async(
+            make_variant_with_inherited_test
+        )()
+        self._as(self.user)
+
+        default = await list_part_test_templates(part=variant_pk)
+        self.assertEqual({t["pk"] for t in default["results"]}, {inherited_pk, own_pk})
+
+        direct = await list_part_test_templates(
+            part=variant_pk, include_inherited=False
+        )
+        self.assertEqual({t["pk"] for t in direct["results"]}, {own_pk})
+
+    async def test_part_test_templates_for_non_testable_part_raise(self):
+        """Core only accepts testable parts for the `part` filter - that must
+        surface as a clean ToolError, not an empty list that reads as "this
+        part has no tests".
+        """
+        non_testable = await sync_to_async(Part.objects.create)(
+            name="Not Testable", testable=False
+        )
+        self._as(self.user)
+
+        with self.assertRaises(ToolError):
+            await list_part_test_templates(part=non_testable.pk)
+
+    async def test_unauthorized_user_cannot_access_part_test_templates(self):
+        """PartTestTemplate is in the 'part' ruleset (users/ruleset.py)."""
+        self._as(self.no_access_user)
+
+        with self.assertRaises(ToolError):
+            await list_part_test_templates()
+        with self.assertRaises(ToolError):
+            await get_part_test_template(self.test_template.pk)
 
     async def test_unauthorized_user_cannot_access_stock_history_data(self):
         """StockItemTracking/StockItemTestResult are both mapped to the 'stock'

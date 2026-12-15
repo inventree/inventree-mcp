@@ -110,6 +110,8 @@ _TOOL_RESOURCES: dict[str, str] = {
     "get_return_order_line": "return_order_line",
     "list_stock_tracking": "stock_tracking",
     "get_stock_tracking": "stock_tracking",
+    "list_part_test_templates": "part_test_template",
+    "get_part_test_template": "part_test_template",
     "list_stock_test_results": "stock_test_result",
     "get_stock_test_result": "stock_test_result",
     "get_part_pricing": "part_pricing",
