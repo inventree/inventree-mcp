@@ -194,6 +194,22 @@ class MCPView(APIView):
     permission_classes: ClassVar[list] = []
 
     def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        # The transport is stateless (see _new_session_manager): there is no
+        # standalone server-to-client GET stream and no session to DELETE.
+        # Left to the SDK, a GET gets "200 text/event-stream" that closes at
+        # once (our receive() reports a disconnect straight away), which
+        # clients treat as a dropped stream and reconnect every second.
+        # The spec (Transports, "Listening for Messages from the Server") says
+        # such a server must answer GET with 405. Checked before
+        # authentication so those retries never pay for an auth round-trip
+        # (Basic auth hashes a password every time); the answer is the same
+        # for every caller, so nothing is disclosed. CORS preflight OPTIONS
+        # is answered by corsheaders middleware and never reaches this view.
+        if request.method != "POST":
+            response = _error_response(405, "Method Not Allowed")
+            response["Allow"] = "POST"
+            return response
+
         # Force Django to cache the raw body now, before initialize_request()
         # wraps it in a DRF Request - DRF's own body/stream handling during
         # authentication otherwise leaves the raw request unable to satisfy a
