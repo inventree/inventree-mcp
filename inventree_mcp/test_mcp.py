@@ -2125,6 +2125,50 @@ class MCPTransportTest(InvenTreeTestCase):
         body = json.loads(response.content)
         self.assertEqual(body["result"]["serverInfo"]["name"], "InvenTree MCP")
 
+    def _post_no_slash(self, **headers) -> Any:
+        return Client(enforce_csrf_checks=True).post(
+            self.URL.rstrip("/"),
+            data=self._initialize_body(),
+            content_type="application/json",
+            HTTP_ACCEPT="application/json, text/event-stream",
+            **headers,
+        )
+
+    def test_url_without_trailing_slash_is_served(self):
+        """Regression test for inventree-mcp#62.
+
+        Clients such as the claude.ai custom connector drop the trailing
+        slash. ".../mcp" used to fall through to core's /plugin/ catch-all,
+        which isn't CSRF-exempt, so a POST failed with 403 "CSRF verification
+        failed" even with a valid token. It must be served directly - not
+        redirected, since clients don't reliably re-POST across a redirect.
+        """
+        for label, auth in (
+            ("token", f"Token {self.api_token}"),
+            ("oauth2", f"Bearer {self.oauth2_token}"),
+        ):
+            with self.subTest(auth=label):
+                response = self._post_no_slash(HTTP_AUTHORIZATION=auth)
+
+                self.assertEqual(response.status_code, 200)
+                body = json.loads(response.content)
+                self.assertEqual(body["result"]["serverInfo"]["name"], "InvenTree MCP")
+
+    def test_url_without_trailing_slash_still_requires_auth(self):
+        """The no-slash route must be the same MCPView, with the same
+        REQUIRE_AUTH gate - not a weaker alias, and not core's CSRF 403.
+        """
+        response = self._post_no_slash()
+
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("error", json.loads(response.content))
+
+    def test_named_route_still_reverses_to_trailing_slash(self):
+        """The extra route is unnamed, so reverse() - and the server card,
+        which advertises the reversed URL - keeps the canonical "mcp/".
+        """
+        self.assertEqual(reverse("plugin:inventree-mcp:mcp-endpoint"), self.URL)
+
     def test_oauth2_bearer_auth_succeeds(self):
         """Regression guard for three separate bugs at once - see class docstring.
 
