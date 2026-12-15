@@ -60,6 +60,7 @@ from .tools import (  # noqa: F401
     locations,
     parameters,
     parts,
+    pricing,
     project_codes,
     purchase_orders,
     return_orders,

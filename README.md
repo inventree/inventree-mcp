@@ -28,7 +28,7 @@ permission-checked in full regardless of what was advertised.
 ## Available tools
 
 Each supported model has a `list_*` tool (search, filter, sort, paginate) and a `get_*` tool (one
-record by ID). Pass the resource name to `describe_filters` to see that model's search fields,
+record by ID) - except the part pricing summary, which has only a `get_*` tool. Pass the resource name to `describe_filters` to see that model's search fields,
 filters, ordering fields, and optional fields.
 
 | Model | Tools | `describe_filters` resource | Notes |
@@ -59,6 +59,10 @@ filters, ordering fields, and optional fields.
 | Attachment | `list_attachments`, `get_attachment` | `attachment` | Any model's attachments |
 | Parameter | `list_parameters`, `get_parameter` | `parameter` | Any model's parameters |
 | Parameter template | `list_parameter_templates`, `get_parameter_template` | `parameter_template` | |
+| Part pricing summary | `get_part_pricing` | `part_pricing` | Cached min/max cost and price ranges per source; needs the pricing role (part role before InvenTree 1.7) |
+| Sale price break | `list_part_sale_price_breaks`, `get_part_sale_price_break` | `sale_price_break` | Needs the pricing role (part role before InvenTree 1.7) |
+| Internal price break | `list_part_internal_price_breaks`, `get_part_internal_price_break` | `internal_price_break` | Needs the pricing role (part role before InvenTree 1.7) |
+| Supplier price break | `list_supplier_price_breaks`, `get_supplier_price_break` | `supplier_price_break` | List by `part` to compare suppliers |
 | Project code | `list_project_codes`, `get_project_code` | `project_code` | |
 | Report template | `list_report_templates`, `get_report_template` | `report_template` | Listing and reading only - not printing |
 | Label template | `list_label_templates`, `get_label_template` | `label_template` | Listing and reading only - not printing |

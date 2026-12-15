@@ -9,7 +9,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from ..expand_introspection import describe_output_options
 from ..filter_introspection import describe_filterset
 from ..mcp_server import mcp
-from ..view_resolution import resolve_view, resolve_view_any
+from ..view_resolution import resolve_view, resolve_view_any, resolve_view_moved
 
 logger = structlog.get_logger("inventree")
 
@@ -123,6 +123,33 @@ def _stock_test_result_list() -> type | None:
     return resolve_view("stock.api", "StockItemTestResultList")
 
 
+def _part_pricing_detail() -> type | None:
+    # Detail-only (there's no pricing list endpoint) - used for get_part_pricing's
+    # visibility check, which only needs the view's permission classes.
+    return _pricing_view("PartPricingDetail")
+
+
+def _sale_price_break_list() -> type | None:
+    return _pricing_view("PartSalePriceList")
+
+
+def _internal_price_break_list() -> type | None:
+    return _pricing_view("PartInternalPriceList")
+
+
+def _supplier_price_break_list() -> type | None:
+    return resolve_view("company.api", "SupplierPriceBreakList")
+
+
+def _pricing_view(class_name: str) -> type | None:
+    # Moved from part.api to pricing.api in InvenTree 1.7.0 - see
+    # tools/pricing.py. Imported here rather than at module level, same as
+    # every other view class in this module.
+    from .pricing import PRICING_VIEW_MODULES
+
+    return resolve_view_moved(class_name, PRICING_VIEW_MODULES)
+
+
 def _project_code_list() -> type | None:
     return resolve_view("common.api", "ProjectCodeList")
 
@@ -180,11 +207,20 @@ RESOURCE_LOADERS = {
     "return_order_line": _return_order_line_list,
     "stock_tracking": _stock_tracking_list,
     "stock_test_result": _stock_test_result_list,
+    "part_pricing": _part_pricing_detail,
+    "sale_price_break": _sale_price_break_list,
+    "internal_price_break": _internal_price_break_list,
+    "supplier_price_break": _supplier_price_break_list,
     "project_code": _project_code_list,
     "report_template": _report_template_list,
     "label_template": _label_template_list,
     "audit_log": _audit_log_list,
 }
+
+
+# Resources with a get_* tool but no list_* tool - their loader returns a
+# detail view, which has nothing to search, filter or sort.
+_DETAIL_ONLY_RESOURCES: frozenset[str] = frozenset({"part_pricing"})
 
 
 @mcp.tool()
@@ -208,7 +244,9 @@ def describe_filters(resource: str) -> dict:
             "bom_substitute", "attachment", "parameter",
             "parameter_template", "return_order", "return_order_line",
             "stock_tracking", "stock_test_result", "project_code",
-            "report_template", "label_template", "audit_log" -
+            "part_pricing", "sale_price_break", "internal_price_break",
+            "supplier_price_break", "report_template", "label_template",
+            "audit_log" -
             matches list_parts / list_stock_items / list_locations /
             list_categories / list_purchase_orders /
             list_purchase_order_lines / list_sales_orders /
@@ -220,9 +258,12 @@ def describe_filters(resource: str) -> dict:
             list_parameters / list_parameter_templates /
             list_return_orders / list_return_order_lines /
             list_stock_tracking / list_stock_test_results /
-            list_project_codes / list_report_templates /
-            list_label_templates / list_audit_log (and each list_* tool's get_* counterpart -
-            optional_fields below applies to both).
+            list_project_codes / get_part_pricing (no list tool - so only
+            optional_fields applies) / list_part_sale_price_breaks /
+            list_part_internal_price_breaks / list_supplier_price_breaks /
+            list_report_templates / list_label_templates / list_audit_log
+            (and each list_* tool's get_* counterpart - optional_fields
+            below applies to both).
 
     Returns a dict with:
         search_fields: fields matched by that list tool's `search` argument.
@@ -257,6 +298,17 @@ def describe_filters(resource: str) -> dict:
             "API endpoint could not be found - likely a version mismatch "
             "between this plugin and the running InvenTree core)."
         )
+
+    if resource in _DETAIL_ONLY_RESOURCES:
+        # No list tool to search, filter or sort - and describe_filterset()
+        # would otherwise report DRF's serializer-field ordering fallback
+        # (see _default_ordering_fields()) as if it were usable.
+        return {
+            "search_fields": [],
+            "ordering_fields": [],
+            "filters": {},
+            "optional_fields": describe_output_options(view_cls),
+        }
 
     return {
         **describe_filterset(view_cls),
