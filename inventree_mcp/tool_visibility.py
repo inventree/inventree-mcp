@@ -114,6 +114,10 @@ _TOOL_RESOURCES: dict[str, str] = {
     "get_stock_test_result": "stock_test_result",
     "list_project_codes": "project_code",
     "get_project_code": "project_code",
+    "list_report_templates": "report_template",
+    "get_report_template": "report_template",
+    "list_label_templates": "label_template",
+    "get_label_template": "label_template",
     "list_audit_log": "audit_log",
     "get_audit_log_entry": "audit_log",
 }
