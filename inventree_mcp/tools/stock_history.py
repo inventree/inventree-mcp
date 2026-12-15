@@ -123,9 +123,10 @@ async def list_stock_test_results(
     """List stock item test results (QA pass/fail records).
 
     Each entry records the outcome of one test (defined by a
-    PartTestTemplate - see get_part's `test_templates` or
-    describe_filters("stock_test_result") for how to look templates up) run
-    against a specific, usually-serialized stock item.
+    PartTestTemplate - its `template` field is a pk for
+    get_part_test_template, and list_part_test_templates(part=...) lists
+    the tests a part should have) run against a specific, usually-serialized
+    stock item.
 
     Returns a paginated envelope: {count, next, previous, results}. Each
     entry in `results` has the same shape as get_stock_test_result's return

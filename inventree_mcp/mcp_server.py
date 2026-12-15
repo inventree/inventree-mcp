@@ -59,6 +59,7 @@ from .tools import (  # noqa: F401
     discovery,
     locations,
     parameters,
+    part_tests,
     parts,
     project_codes,
     purchase_orders,
