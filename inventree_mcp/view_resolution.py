@@ -34,6 +34,10 @@ _unresolved: set[tuple[str, str]] = set()
 # full candidate list - only reached once none of them resolve.
 _unresolved_any: set[tuple[str, tuple[str, ...]]] = set()
 
+# Same again for resolve_view_moved(), keyed on the class name and its full
+# candidate module list.
+_unresolved_moved: set[tuple[str, tuple[str, ...]]] = set()
+
 
 def resolve_view(module_path: str, class_name: str) -> type | None:
     """Import *class_name* from *module_path*, or None if it isn't there.
@@ -115,5 +119,49 @@ def resolve_view_any(module_path: str, class_names: Sequence[str]) -> type | Non
         "InvenTree core version doesn't match what this plugin expects.",
         list(class_names),
         module_path,
+    )
+    return None
+
+
+def resolve_view_moved(class_name: str, module_paths: Sequence[str]) -> type | None:
+    """Import *class_name* from the first of *module_paths* that has it, or None.
+
+    The counterpart to resolve_view_any() for a class that kept its name but
+    moved to another module between InvenTree core versions - e.g. the part
+    pricing views, which moved from part.api to the new pricing.api in core
+    PR #13034 (API v562, InvenTree 1.7.0). List the modules newest first.
+    As with resolve_view_any(), only exhausting every candidate logs a
+    warning: a class missing from one candidate is expected on some core
+    versions.
+
+    Args:
+        class_name: the class to import, e.g. "PartPricingDetail".
+        module_paths: candidate modules to try in order, e.g.
+            ["pricing.api", "part.api"].
+
+    Returns:
+        The first resolved class, or None if no candidate module has it.
+    """
+    key = (class_name, tuple(module_paths))
+    if key in _unresolved_moved:
+        return None
+
+    for module_path in module_paths:
+        try:
+            module = import_module(module_path)
+        except ImportError:
+            continue
+        view_cls = getattr(module, class_name, None)
+        if view_cls is not None:
+            return view_cls
+
+    _unresolved_moved.add(key)
+    logger.warning(
+        "inventree_mcp: %s could not be found in any of %s - tools that "
+        "depend on it will report as unavailable. This usually means the "
+        "running InvenTree core version doesn't match what this plugin "
+        "expects.",
+        class_name,
+        list(module_paths),
     )
     return None

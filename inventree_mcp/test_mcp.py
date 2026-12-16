@@ -23,9 +23,16 @@ from build.models import Build, BuildItem
 from build.serializers import BuildSerializer
 from common.models import Attachment, Parameter, ParameterTemplate, ProjectCode
 from common.serializers import ProjectCodeSerializer
-from company.models import Address, Company, Contact, ManufacturerPart, SupplierPart
+from company.models import (
+    Address,
+    Company,
+    Contact,
+    ManufacturerPart,
+    SupplierPart,
+    SupplierPriceBreak,
+)
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import AnonymousUser
+from django.contrib.auth.models import AnonymousUser, Group
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.core.files.base import ContentFile
@@ -67,6 +74,17 @@ try:
     from stock.models import StockItemTracking
 except ImportError:
     StockItemTracking = None
+
+try:
+    # Part pricing models moved to the 'pricing' app (with its own role) in
+    # InvenTree 1.7.0 (core PR #13034) - see tools/pricing.py.
+    from pricing.models import PartInternalPriceBreak, PartPricing, PartSellPriceBreak
+
+    HAS_PRICING_ROLE = True
+except ImportError:
+    from part.models import PartInternalPriceBreak, PartPricing, PartSellPriceBreak
+
+    HAS_PRICING_ROLE = False
 
 try:
     # The audit app only exists from InvenTree 1.7.0 (core PR #13069)
@@ -117,6 +135,18 @@ from .tools.parameters import (
 )
 from .tools.part_tests import get_part_test_template, list_part_test_templates
 from .tools.parts import get_part, list_parts
+from .tools.pricing import (
+    PRICING_VIEW_MODULES,
+    _part_pricing_path,
+    _pricing_view,
+    get_part_internal_price_break,
+    get_part_pricing,
+    get_part_sale_price_break,
+    get_supplier_price_break,
+    list_part_internal_price_breaks,
+    list_part_sale_price_breaks,
+    list_supplier_price_breaks,
+)
 from .tools.project_codes import get_project_code, list_project_codes
 from .tools.purchase_orders import (
     get_purchase_order,
@@ -1542,6 +1572,287 @@ class ToolVisibilityTest(InvenTreeTestCase):
         )
 
         self.assertEqual(unmapped, set())
+
+
+class PricingToolTest(InvenTreeTestCase):
+    """Pricing tools (tools/pricing.py): the part pricing summary, sale and
+    internal price breaks (the 'pricing' role, from InvenTree 1.7.0 - the
+    'part' role before), and supplier price breaks ('purchase_order' role).
+    """
+
+    roles: ClassVar[list[str]] = [
+        "part.view",
+        "purchase_order.view",
+        *(["pricing.view"] if HAS_PRICING_ROLE else []),
+    ]
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+
+        cls.part = Part.objects.create(
+            name="Priced Part", description="x", purchaseable=True, salable=True
+        )
+        cls.unpriced_part = Part.objects.create(name="Unpriced Part", description="x")
+
+        cls.supplier_a = Company.objects.create(name="Supplier A", is_supplier=True)
+        cls.supplier_b = Company.objects.create(name="Supplier B", is_supplier=True)
+        cls.supplier_part_a = SupplierPart.objects.create(
+            part=cls.part, supplier=cls.supplier_a, SKU="PRICE-A"
+        )
+        cls.supplier_part_b = SupplierPart.objects.create(
+            part=cls.part, supplier=cls.supplier_b, SKU="PRICE-B"
+        )
+        cls.supplier_break_a1 = SupplierPriceBreak.objects.create(
+            part=cls.supplier_part_a, quantity=1, price=5
+        )
+        cls.supplier_break_a100 = SupplierPriceBreak.objects.create(
+            part=cls.supplier_part_a, quantity=100, price=3
+        )
+        cls.supplier_break_b1 = SupplierPriceBreak.objects.create(
+            part=cls.supplier_part_b, quantity=1, price=4
+        )
+
+        cls.sale_break = PartSellPriceBreak.objects.create(
+            part=cls.part, quantity=10, price=20
+        )
+        cls.internal_break = PartInternalPriceBreak.objects.create(
+            part=cls.part, quantity=1, price=7
+        )
+
+        cls.no_access_user = get_user_model().objects.create_user(
+            username="pricing_no_access",
+            password="password",
+            email="pricing-no-access@example.org",
+        )
+
+    def _as(self, user):
+        context.set_current_user(user)
+        self.addCleanup(context.set_current_user, None)
+
+    @staticmethod
+    def _pks(result: dict) -> list[int]:
+        return [row["pk"] for row in result["results"]]
+
+    async def test_get_part_pricing(self):
+        self._as(self.user)
+
+        result = await get_part_pricing(self.part.pk)
+
+        for key in ("overall_min", "overall_max", "supplier_price_min", "updated"):
+            self.assertIn(key, result)
+
+    async def test_get_part_pricing_for_unpriced_part_does_not_write(self):
+        """Core returns an unsaved PartPricing for a part that has never been
+        priced - all nulls, not an error, and reading must not create one.
+        """
+        self._as(self.user)
+        count = sync_to_async(PartPricing.objects.filter(part=self.unpriced_part).count)
+        before = await count()
+
+        result = await get_part_pricing(self.unpriced_part.pk)
+
+        self.assertIsNone(result["overall_min"])
+        self.assertIsNone(result["overall_max"])
+        self.assertEqual(await count(), before)
+
+    async def test_get_part_pricing_for_missing_part_raises(self):
+        self._as(self.user)
+
+        with self.assertRaises(ToolError):
+            await get_part_pricing(999999)
+
+    async def test_sale_price_breaks(self):
+        self._as(self.user)
+
+        listed = await list_part_sale_price_breaks(part=self.part.pk)
+        self.assertEqual(self._pks(listed), [self.sale_break.pk])
+
+        detail = await get_part_sale_price_break(self.sale_break.pk)
+        self.assertEqual(detail["part"], self.part.pk)
+        self.assertEqual(float(detail["quantity"]), 10)
+        self.assertEqual(float(detail["price"]), 20)
+        self.assertIn("price_currency", detail)
+
+    async def test_internal_price_breaks(self):
+        self._as(self.user)
+
+        listed = await list_part_internal_price_breaks(part=self.part.pk)
+        self.assertEqual(self._pks(listed), [self.internal_break.pk])
+
+        detail = await get_part_internal_price_break(self.internal_break.pk)
+        self.assertEqual(float(detail["price"]), 7)
+
+    async def test_supplier_price_breaks_by_base_part_compare_suppliers(self):
+        """`part` is the base Part - mapped to core's base_part filter, since
+        core's own `part` filter on this endpoint means the SupplierPart.
+        """
+        self._as(self.user)
+
+        listed = await list_supplier_price_breaks(part=self.part.pk, ordering="price")
+
+        self.assertEqual(
+            self._pks(listed),
+            [
+                self.supplier_break_a100.pk,
+                self.supplier_break_b1.pk,
+                self.supplier_break_a1.pk,
+            ],
+        )
+
+    async def test_supplier_price_breaks_by_supplier_part_and_supplier(self):
+        self._as(self.user)
+
+        by_supplier_part = await list_supplier_price_breaks(
+            supplier_part=self.supplier_part_b.pk
+        )
+        self.assertEqual(self._pks(by_supplier_part), [self.supplier_break_b1.pk])
+
+        by_supplier = await list_supplier_price_breaks(supplier=self.supplier_a.pk)
+        self.assertEqual(
+            set(self._pks(by_supplier)),
+            {self.supplier_break_a1.pk, self.supplier_break_a100.pk},
+        )
+
+    async def test_get_supplier_price_break_with_supplier_detail(self):
+        """supplier_detail is an optional field - it must work on the detail
+        tool too, not just the list.
+        """
+        self._as(self.user)
+
+        plain = await get_supplier_price_break(self.supplier_break_b1.pk)
+        self.assertNotIn("supplier_detail", plain)
+
+        detailed = await get_supplier_price_break(
+            self.supplier_break_b1.pk, filters={"supplier_detail": True}
+        )
+        self.assertEqual(detailed["supplier_detail"]["name"], "Supplier B")
+
+    async def test_unauthorized_user_cannot_access_pricing(self):
+        self._as(self.no_access_user)
+
+        calls = [
+            get_part_pricing(self.part.pk),
+            list_part_sale_price_breaks(),
+            get_part_sale_price_break(self.sale_break.pk),
+            list_part_internal_price_breaks(),
+            get_part_internal_price_break(self.internal_break.pk),
+            list_supplier_price_breaks(),
+            get_supplier_price_break(self.supplier_break_a1.pk),
+        ]
+        for call in calls:
+            with self.subTest(call=call.__qualname__), self.assertRaises(ToolError):
+                await call
+
+    @unittest.skipUnless(
+        HAS_PRICING_ROLE, "The pricing role exists from InvenTree 1.7.0"
+    )
+    async def test_part_role_alone_does_not_grant_pricing(self):
+        """From InvenTree 1.7.0, part pricing needs the separate 'pricing'
+        role - 'part.view' alone must neither show nor allow the pricing
+        tools. Supplier price breaks follow 'purchase_order', not 'pricing'.
+        """
+        part_only_user = await sync_to_async(get_user_model().objects.create_user)(
+            username="pricing_part_only", password="password"
+        )
+        group = await sync_to_async(Group.objects.create)(name="pricing-part-only")
+        await sync_to_async(part_only_user.groups.add)(group)
+        for role in ("part.view", "purchase_order.view"):
+            await sync_to_async(self.assignRole)(role=role, group=group)
+        self._as(part_only_user)
+
+        names = await tool_visibility.visible_tool_names(
+            tool.name for tool in await mcp.list_tools()
+        )
+        self.assertNotIn("get_part_pricing", names)
+        self.assertNotIn("list_part_sale_price_breaks", names)
+        self.assertNotIn("list_part_internal_price_breaks", names)
+        self.assertIn("list_supplier_price_breaks", names)
+
+        with self.assertRaises(ToolError):
+            await get_part_pricing(self.part.pk)
+        with self.assertRaises(ToolError):
+            await list_part_sale_price_breaks()
+
+    async def test_role_holder_sees_pricing_tools(self):
+        self._as(self.user)
+
+        names = await tool_visibility.visible_tool_names(
+            tool.name for tool in await mcp.list_tools()
+        )
+        for name in (
+            "get_part_pricing",
+            "list_part_sale_price_breaks",
+            "get_part_internal_price_break",
+            "list_supplier_price_breaks",
+        ):
+            self.assertIn(name, names)
+
+    def test_describe_filters_covers_pricing_resources(self):
+        # Sync, like DescribeFiltersTest - pure metadata introspection.
+        self.assertIn("price", describe_filters("sale_price_break")["ordering_fields"])
+        self.assertIn(
+            "price", describe_filters("internal_price_break")["ordering_fields"]
+        )
+
+        supplier = describe_filters("supplier_price_break")
+        self.assertIn("base_part", supplier["filters"])
+        self.assertIn("supplier_detail", supplier["optional_fields"])
+
+        # Detail-only resource (no list tool): nothing to search, filter or
+        # sort - not the serializer-field ordering fallback list views get.
+        pricing = describe_filters("part_pricing")
+        self.assertEqual(pricing["search_fields"], [])
+        self.assertEqual(pricing["ordering_fields"], [])
+        self.assertEqual(pricing["filters"], {})
+
+    def test_resolve_view_moved_falls_back_to_the_next_module(self):
+        """Pricing views live in pricing.api from InvenTree 1.7.0 and in
+        part.api before it. Simulates the reverse order on this core: a
+        candidate module that doesn't have the class is skipped silently.
+        """
+        expected = view_resolution.resolve_view_moved(
+            "PartPricingDetail", PRICING_VIEW_MODULES
+        )
+        self.assertIsNotNone(expected)
+
+        with patch.object(view_resolution.logger, "warning") as warning:
+            resolved = view_resolution.resolve_view_moved(
+                "PartPricingDetail", ("stock.api", *PRICING_VIEW_MODULES)
+            )
+
+        self.assertIs(resolved, expected)
+        warning.assert_not_called()
+
+    def test_resolve_view_moved_returns_none_when_no_module_has_it(self):
+        before = set(view_resolution._unresolved_moved)
+        self.addCleanup(view_resolution._unresolved_moved.clear)
+        self.addCleanup(view_resolution._unresolved_moved.update, before)
+
+        with patch.object(view_resolution.logger, "warning") as warning:
+            first = view_resolution.resolve_view_moved(
+                "NoSuchPricingView", ("stock.api", "no_such_module.api")
+            )
+            second = view_resolution.resolve_view_moved(
+                "NoSuchPricingView", ("stock.api", "no_such_module.api")
+            )
+
+        self.assertIsNone(first)
+        self.assertIsNone(second)
+        # Logged once, then cached.
+        warning.assert_called_once()
+
+    def test_pricing_urls_match_the_resolved_module(self):
+        """The URL passed to call_view() follows whichever module the view
+        came from - the endpoints moved along with the classes.
+        """
+        _, in_pricing_app = _pricing_view("PartPricingDetail")
+        self.assertEqual(
+            in_pricing_app, HAS_PRICING_ROLE, "pricing app and role arrived together"
+        )
+
+        self.assertEqual(_part_pricing_path(5, True), "/api/pricing/part/5/")
+        self.assertEqual(_part_pricing_path(5, False), "/api/part/5/pricing/")
 
 
 class TemplateToolTest(InvenTreeTestCase):

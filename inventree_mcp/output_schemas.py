@@ -46,6 +46,7 @@ from company.serializers import (
     ContactSerializer,
     ManufacturerPartSerializer,
     SupplierPartSerializer,
+    SupplierPriceBreakSerializer,
 )
 from order.serializers import (
     PurchaseOrderLineItemSerializer,
@@ -77,8 +78,16 @@ from .schema_introspection import paginated_schema, serializer_schema
 _PERMISSIVE_OUTPUT_MODEL = RootModel[dict[str, Any]]
 
 
+# The part pricing serializers moved here in InvenTree 1.7.0 (core PR
+# #13034) - newest first, same as tools/pricing.py's PRICING_VIEW_MODULES.
+_PRICING_SERIALIZER_MODULES = ("pricing.serializers", "part.serializers")
+
+
 def _optional_schemas(
-    module_path: str, class_name: str, list_tool: str, get_tool: str
+    module_path: str | tuple[str, ...],
+    class_name: str,
+    list_tool: str | None,
+    get_tool: str,
 ) -> dict[str, dict[str, Any]]:
     """Output schemas for a list/get tool pair whose serializer may not exist.
 
@@ -92,16 +101,31 @@ def _optional_schemas(
       exists from InvenTree 1.7.0.
     - stock.serializers.StockTrackingSerializer: removed from newer
       InvenTree core versions, along with the StockItemTracking model.
-    """
-    try:
-        serializer_class = getattr(import_module(module_path), class_name)
-    except (ImportError, AttributeError):
-        return {list_tool: {"type": "object"}, get_tool: {"type": "object"}}
+    - The part pricing serializers, which moved from part.serializers to
+      pricing.serializers in InvenTree 1.7.0 - pass a tuple of modules,
+      newest first, and the first one that has the class is used.
 
-    return {
-        list_tool: paginated_schema(serializer_class),
-        get_tool: serializer_schema(serializer_class),
-    }
+    list_tool is None for a resource with only a get tool.
+    """
+    module_paths = (module_path,) if isinstance(module_path, str) else module_path
+    serializer_class = None
+    for path in module_paths:
+        try:
+            serializer_class = getattr(import_module(path), class_name)
+            break
+        except (ImportError, AttributeError):
+            continue
+
+    if serializer_class is None:
+        schemas = {get_tool: {"type": "object"}}
+        if list_tool is not None:
+            schemas[list_tool] = {"type": "object"}
+        return schemas
+
+    schemas = {get_tool: serializer_schema(serializer_class)}
+    if list_tool is not None:
+        schemas[list_tool] = paginated_schema(serializer_class)
+    return schemas
 
 
 _OUTPUT_SCHEMAS = {
@@ -165,6 +189,26 @@ _OUTPUT_SCHEMAS = {
     "get_stock_test_result": serializer_schema(StockItemTestResultSerializer),
     "list_project_codes": paginated_schema(ProjectCodeSerializer),
     "get_project_code": serializer_schema(ProjectCodeSerializer),
+    **_optional_schemas(
+        _PRICING_SERIALIZER_MODULES,
+        "PartPricingSerializer",
+        None,
+        "get_part_pricing",
+    ),
+    **_optional_schemas(
+        _PRICING_SERIALIZER_MODULES,
+        "PartSalePriceSerializer",
+        "list_part_sale_price_breaks",
+        "get_part_sale_price_break",
+    ),
+    **_optional_schemas(
+        _PRICING_SERIALIZER_MODULES,
+        "PartInternalPriceSerializer",
+        "list_part_internal_price_breaks",
+        "get_part_internal_price_break",
+    ),
+    "list_supplier_price_breaks": paginated_schema(SupplierPriceBreakSerializer),
+    "get_supplier_price_break": serializer_schema(SupplierPriceBreakSerializer),
     "list_report_templates": paginated_schema(ReportTemplateSerializer),
     "get_report_template": serializer_schema(ReportTemplateSerializer),
     "list_label_templates": paginated_schema(LabelTemplateSerializer),

@@ -61,6 +61,7 @@ from .tools import (  # noqa: F401
     parameters,
     part_tests,
     parts,
+    pricing,
     project_codes,
     purchase_orders,
     return_orders,
